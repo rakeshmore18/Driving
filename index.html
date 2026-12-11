@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chicken Driving School</title>
+<meta name="claude:search" content="A cartoon driving game where a chicken takes a driving lesson. Steer and brake to avoid crossing worms, dancing cows, rolling giant eggs and singing traffic lights, with silly crashes.">
+<link href="https://fonts.googleapis.com/css2?family=Chewy&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#bfe8ff;--ink:#3b2314;--btn:#ffd23f;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#1d2a44;--ink:#fff3d6;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#1d2a44;--ink:#fff3d6;color-scheme:dark}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(circle at 50% 0,#ffe27a55,transparent 60%),repeating-linear-gradient(45deg,#ffffff18 0 20px,transparent 20px 40px),var(--bg);color:var(--ink);font-family:Chewy,"Comic Sans MS",cursive;display:flex;flex-direction:column;align-items:center;gap:8px;user-select:none;-webkit-user-select:none}
+h1{margin:8px 0 0;font-size:1.7rem;font-weight:400;color:#ffd23f;-webkit-text-stroke:6px #3b2314;paint-order:stroke fill;transform:rotate(-2deg)}
+header{display:flex;gap:10px;align-items:center}
+#m{flex:none;padding:4px 10px;border-radius:50%}
+canvas{flex:1;min-height:0;max-width:calc(100% - 16px);aspect-ratio:3/5;object-fit:contain;touch-action:none;border:5px solid #3b2314;border-radius:24px;background:#3b2314;box-shadow:0 8px 0 #0004}
+nav{display:flex;gap:10px;padding:0 10px 10px;width:min(100%,400px);box-sizing:border-box}
+button{flex:1;font:1.3rem Chewy,cursive;padding:12px;border:3px solid #3b2314;border-radius:18px;background:var(--btn);color:#3b2314;box-shadow:0 4px 0 #3b2314;touch-action:none}
+#lv button{padding:4px;font-size:1rem;background:#8ee3ff}#lv button:disabled{opacity:.5}
+#b{background:#ff6b6b}#h{background:#7ee081}
+button:active{transform:translateY(3px);box-shadow:0 1px 0 #3b2314}
+</style>
+</head>
+<body>
+<header><h1>Chicken Driving School 🐔</h1><button id="m" aria-label="Toggle sound">🔊</button></header>
+<canvas id="c" width="360" height="600" aria-label="Driving game"></canvas>
+<nav id="lv"></nav>
+<nav><button id="l">◀ Left</button><button id="b">Brake</button><button id="h">Cluck!</button><button id="r">Right ▶</button></nav>
+<script>
+const x=document.getElementById('c').getContext('2d'),LANES=[90,180,270],CAR=480;
+const L=[
+  {name:'Worm Lane',goal:3500,max:190,gap:430,types:['worm']},
+  {name:'Cow Pasture',goal:4500,max:210,gap:430,types:['worm','cow']},
+  {name:'Egg Hill',goal:5500,max:230,gap:410,types:['worm','cow','egg']},
+  {name:'Opera Crossing',goal:6500,max:245,gap:400,types:['light','light','cow','egg']},
+  {name:'Chicken Highway',goal:8000,max:285,gap:370,types:['worm','cow','egg','light']}
+];
+let GOAL=L[0].goal,stars=[];
+function renderLv(){
+  const box=document.getElementById('lv');box.innerHTML='';box.style.visibility=state==='play'?'hidden':'visible';
+  L.forEach((v,i)=>{
+    const e=document.createElement('button'),open=i===0||stars[i-1]>0;
+    e.textContent=open?(i+1)+' '+'⭐'.repeat(stars[i]||0):'🔒';e.disabled=!open;
+    e.title=v.name;e.setAttribute('aria-label','Level '+(i+1)+', '+v.name);
+    e.onclick=()=>{e.blur();start(i+1)};box.append(e);
+  });
+}
+let state='start',lane,cx,dist,speed,lives,obs,next,crash,t=0,braking=false,keys={},ac,note=0,level=1,score=0,best=0,items=[],shield=false,cool=0;
+try{best=+localStorage.getItem('chickenBest')||0;stars=JSON.parse(localStorage.getItem('chickenStars'))||[]}catch(e){}
+while(level<5&&stars[level-1]>0)level++;
+function save(){best=Math.max(best,score);try{localStorage.setItem('chickenBest',best)}catch(e){}}
+function honk(){
+  if(state!=='play'||crash||cool>0)return;cool=4;cluck();pop('BA-KAWK!');
+  for(const o of obs)if((o.type==='cow'||o.type==='worm')&&o.d-dist>0&&o.d-dist<400)o.flee=o.x<180?-1:1;
+}
+
+let muted=false,pops=[],beat=0,tick=0;
+function pop(s){pops.push({s,x:100+Math.random()*160,y:360,t:0})}
+function slide(a,b,d,type='sine',delay=0,vol=.15){
+  if(!ac||muted)return;const o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime+delay;
+  o.type=type;o.frequency.setValueAtTime(a,s);o.frequency.exponentialRampToValueAtTime(b,s+d);
+  g.gain.setValueAtTime(vol,s);g.gain.exponentialRampToValueAtTime(.001,s+d);
+  o.connect(g).connect(ac.destination);o.start(s);o.stop(s+d);
+}
+const boing=()=>{slide(140,520,.12);slide(520,260,.18,'sine',.12)};
+const cluck=()=>[0,.12,.24,.42].forEach((w,i)=>slide(i<3?750:1100,i<3?380:420,i<3?.08:.25,'square',w,.1));
+const SFX={
+  worm:()=>{for(let i=0;i<5;i++)slide(300,800,.12,'triangle',i*.13)},
+  cow:()=>{slide(190,150,.4,'sawtooth');slide(160,95,.8,'sawtooth',.35)},
+  egg:()=>{slide(1400,200,.5);slide(110,40,.35,'square',.5);cluck()},
+  light:()=>[330,311,294,277].forEach((f,i)=>slide(f,f*.92,i<3?.25:.8,'sawtooth',i*.28))
+};
+function beep(f,d=.15,type='triangle',delay=0){
+  if(!ac||muted)return;const o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime+delay;
+  o.type=type;o.frequency.value=f;g.gain.setValueAtTime(.12,s);g.gain.exponentialRampToValueAtTime(.001,s+d);
+  o.connect(g).connect(ac.destination);o.start(s);o.stop(s+d);
+}
+function start(n){
+  try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+  if(n)level=n;else if(state==='win'&&level<5)level++;
+  score=0;GOAL=L[level-1].goal;pops=[];pop(L[level-1].name+'!');
+  items=[];shield=false;cool=0;
+  state='play';renderLv();lane=1;cx=180;dist=0;speed=0;lives=3;obs=[];next=600;crash=null;
+}
+function steer(n){if(state!=='play')return start();if(!crash){lane=Math.max(0,Math.min(2,lane+n));boing()}}
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(['arrowleft','arrowright','arrowdown',' ','enter'].includes(k))e.preventDefault();
+  if(e.repeat)return;
+  if(k==='h')honk();
+  if(k==='arrowleft'||k==='a')steer(-1);
+  else if(k==='arrowright'||k==='d')steer(1);
+  else if(k==='arrowdown'||k==='s'||k===' '){keys.b=1;if(state!=='play')start()}
+  else if(k==='enter'&&state!=='play')start();
+});
+addEventListener('keyup',e=>{if(['arrowdown','s',' '].includes(e.key.toLowerCase()))keys.b=0});
+const $=id=>document.getElementById(id);
+$('l').onpointerdown=()=>steer(-1);$('r').onpointerdown=()=>steer(1);
+$('h').onpointerdown=honk;
+$('m').onclick=e=>{muted=!muted;e.target.textContent=muted?'🔇':'🔊'};
+$('b').addEventListener('pointerdown',()=>{if(speed>100&&!crash){slide(1500,900,.25,'sawtooth',0,.05);pop('SKREEE!')}});
+$('b').onpointerdown=()=>{braking=true;if(state!=='play')start()};
+['pointerup','pointercancel','blur'].forEach(n=>addEventListener(n,()=>{braking=false;if(n==='blur')keys={}}));
+$('c').onpointerdown=()=>{if(state!=='play')start()};
+
+function spawn(){
+  const types=L[level-1].types,type=types[Math.random()*types.length|0],i=Math.random()*3|0;
+  const o={type,d:next+500,x:LANES[i],p:Math.random()*6,dir:Math.random()<.5?1:-1};
+  if(type==='worm')o.x=180-o.dir*170;
+  if(type==='light'){o.stop=Math.random()<.7;o.timer=2.5;o.wait=0}
+  obs.push(o);
+  items.push({d:next+715,x:LANES[Math.random()*3|0],shield:Math.random()<.15});next+=L[level-1].gap;
+}
+function update(dt){
+  t+=dt;
+  for(const p of pops){p.t+=dt;p.y-=40*dt}
+  pops=pops.filter(p=>p.t<1);
+  beat+=dt;
+  if(state==='play'&&!crash&&beat>.24){
+    beat=0;const f=[262,0,392,330,294,0,440,392][tick++%8];
+    if(f)slide(f,f*.98,.14,'triangle',0,.045);
+    if(tick%2)slide(90,60,.08,'sine',0,.08);
+  }
+  if(state!=='play')return;
+  if(crash){crash.t+=dt;if(crash.t>1.8){crash=null;speed=0;if(!lives){state='lose';save();renderLv()}}return}
+  const brake=braking||keys.b;
+  speed=brake?Math.max(0,speed-600*dt):Math.min(L[level-1].max,speed+160*dt);
+  cool=Math.max(0,cool-dt);
+  for(const m of items)if(!m.got&&Math.abs(m.d-dist)<45&&Math.abs(m.x-cx)<40){
+    m.got=true;if(m.shield){shield=true;pop('SHIELD!')}else{score+=10;pop('YUM!')}beep(990,.1);beep(1320,.15,'triangle',.08);
+  }
+  dist+=speed*dt;cx+=(LANES[lane]-cx)*Math.min(1,dt*12);
+  if(next<dist+200&&next<GOAL-600)spawn();
+  for(const o of obs){
+    const gap=o.d-dist;o.p+=dt;
+    if(gap>520)continue;
+    if(o.flee){o.x+=o.flee*350*dt;continue}
+    if(o.type==='worm'){o.x+=o.dir*65*dt}
+    if(o.type==='cow')o.x=Math.max(75,Math.min(285,o.x+Math.sin(o.p*3)*90*dt));
+    if(o.type==='egg'){o.d-=70*dt;o.x+=o.dir*35*dt;if(o.x<80||o.x>280)o.dir*=-1}
+    if(o.type==='light'){
+      o.timer-=dt;
+      if(o.stop&&speed<5&&gap<180){o.wait+=dt;if(o.wait>1.5){o.stop=false;o.timer=9}}
+      if(o.timer<0){o.stop=!o.stop;o.timer=2.5}
+      note-=dt;
+      if(note<0&&!o.done){note=.35;beep(o.stop?[220,196,175][t*3%3|0]:[523,659,784][t*3%3|0],.3,o.stop?'sawtooth':'triangle')}
+      if(!o.done&&gap<45){o.done=true;if(o.stop&&speed>5)hit(o)}
+    }else if(Math.abs(gap)<48&&Math.abs(o.x-cx)<(o.type==='cow'?52:44))hit(o);
+  }
+  obs=obs.filter(o=>o.d>dist-200&&!o.gone);
+  if(dist>=GOAL){state='win';score+=lives*50;save();
+    stars[level-1]=Math.max(stars[level-1]||0,lives);try{localStorage.setItem('chickenStars',JSON.stringify(stars))}catch(e){}
+    renderLv();[523,659,784,1047].forEach((f,i)=>beep(f,.3,'triangle',i*.15))}
+}
+function hit(o){
+  if(shield){shield=false;if(o.type!=='light')o.gone=true;boing();pop('BOING!');return}
+  lives--;crash={type:o.type,t:0};if(o.type!=='light')o.gone=true;
+  SFX[o.type]();
+}
+
+function ell(a,b,rx,ry,c,rot=0){x.fillStyle=c;x.beginPath();x.ellipse(a,b,rx,ry,rot,0,7);x.fill()}
+function text(s,a,b,size,c='#3b2314'){x.font=size+'px Chewy, cursive';x.textAlign='center';x.textBaseline='middle';x.lineWidth=5;x.strokeStyle=c==='#fff'?'#3b2314':'#fff';x.strokeText(s,a,b);x.fillStyle=c;x.fillText(s,a,b)}
+
+function car(a,b,spin){
+  x.save();x.translate(a,b);x.rotate(spin);
+  for(const s of[-1,1])for(const u of[-24,26]){ell(s*30,u,8,14,'#222')}
+  x.fillStyle='#ef476f';x.beginPath();x.roundRect(-30,-45,60,90,22);x.fill();
+  text('L',0,32,20,'#fff');
+  ell(0,0,20,22,'#fffdf5');
+  ell(-6,-22,6,7,'#e63946');ell(3,-24,6,8,'#e63946');
+  x.fillStyle='#ff9f1c';x.beginPath();x.moveTo(-6,-14);x.lineTo(0,-30);x.lineTo(6,-14);x.fill();
+  ell(-8,-8,4,5,'#222');ell(8,-8,4,5,'#222');
+  ell(-19,6,6,13,'#eee5d0',.5);ell(19,6,6,13,'#eee5d0',-.5);
+  x.restore();
+}
+function draw(){
+  x.fillStyle='#7cc95a';x.fillRect(0,0,360,600);
+  x.fillStyle='#6b6f80';x.fillRect(40,0,280,600);
+  x.fillStyle='#fff';
+  const off=(dist||0)%80;
+  for(let y=-80;y<600;y+=80){x.fillRect(133,y+off,5,40);x.fillRect(222,y+off,5,40);ell(18,y+off+20,10,10,'#4f9d45');ell(342,y+off+60,10,10,'#ffd23f');x.fillStyle='#fff'}
+  for(let y=-80;y<600;y+=40){x.fillStyle=(y/40)%2?'#fff':'#ef476f';x.fillRect(34,y+off,8,40);x.fillRect(318,y+off,8,40)}
+  for(let y=-80;y<600;y+=160){text('🌻',16,y+off+60,22);text('🌳',346,y+off+120,28)}
+  if(state==='start'){
+    x.fillStyle='#3b2314cc';x.beginPath();x.roundRect(24,52,312,345,24);x.fill();
+    car(180,430+Math.sin(t*8)*2,0);
+    text('First driving lesson!',180,90,34,'#fff');
+    ['🪱 Worms: brake or steer around','🐄 Cows: they dance sideways','🥚 Eggs: change lanes','🚦 Lights: brake while they sing STOP'].forEach((s,i)=>text(s,180,170+i*38,19));
+    text('🌽 Grab corn. 📣 Cluck to shoo!',180,325,19);
+    text('Tap here to start',180,370,28,'#fff');return;
+  }
+  for(const o of obs){
+    const y=CAR-(o.d-dist);if(y<-80||y>680)continue;
+    if(o.type==='worm'){
+      for(let i=0;i<6;i++)ell(o.x-o.dir*i*9,y+Math.sin(t*10+i)*5,8,8,'#f28ca0');
+      ell(o.x+o.dir*2,y+Math.sin(t*10)*5-3,2,2,'#222');
+    }else if(o.type==='cow'){
+      x.save();x.translate(o.x,y);x.rotate(Math.sin(o.p*6)*.35);text('🐄',0,-Math.abs(Math.sin(o.p*6))*10,56);x.restore();
+      text('♪',o.x+34,y-30+Math.sin(t*7)*6,22,'#fff');
+    }else if(o.type==='egg'){
+      x.save();x.translate(o.x,y);x.rotate(t*6*o.dir);ell(0,0,27,35,'#fff6df');ell(-9,-12,6,10,'#fff');ell(8,10,4,4,'#d9b98a');x.restore();
+    }else{
+      x.fillStyle=o.stop?'#fff':'#ffe066';x.fillRect(40,y,280,7);
+      x.fillStyle='#333';x.beginPath();x.roundRect(318,y-95,38,92,12);x.fill();
+      for(let i=0;i<3;i++){ell(337,y-80+i*30,12,12,'#b388ff');ell(337,y-78+i*30,4,2+Math.abs(Math.sin(t*9+i))*5,'#222')}
+      text(o.stop?'🎵 Stooop, little hennn 🎵':'🎶 Go go go, cluck cluck! 🎶',180,Math.max(70,y-45),21,'#fff');
+    }
+  }
+  for(const m of items){
+    const y=CAR-(m.d-dist);if(m.got||y<-40||y>640)continue;
+    if(m.shield){ell(m.x,y,22,22,'#8ee3ffcc');text('🛡️',m.x,y,24)}else text('🌽',m.x,y,30);
+  }
+  if(shield)ell(cx,CAR,48,62,'#8ee3ff66');
+  if(crash){
+    const k=crash.t,T=crash.type;
+    car(cx,CAR-(T==='cow'?Math.abs(Math.sin(k*6))*60:0),T==='light'?Math.sin(k*20)*.2:k*(T==='worm'?4:11));
+    if(T==='egg'){ell(cx,CAR,20+Math.min(k,1)*50,15+Math.min(k,1)*35,'#fff');ell(cx,CAR,22,18,'#ffc300')}
+    for(let i=0;i<8;i++){const a=i*.8+k*2,r=30+k*70;text({worm:'🪱',cow:'🎵',egg:'🐣',light:'🎤'}[T],cx+Math.cos(a)*r,CAR+Math.sin(a)*r,22)}
+    text({worm:'Wiggle jiggle!',cow:'Forced dance party!',egg:'SPLAT! Omelette!',light:'Ticket: ignored a solo!'}[T],180,250,32,'#fff');
+  }else car(cx,CAR,0);
+  for(const p of pops)text(p.s,p.x,p.y,28,'#fff');
+  x.fillStyle='#3b2314cc';x.beginPath();x.roundRect(6,6,348,54,16);x.fill();
+  x.fillStyle='#fff';x.fillRect(70,14,220,12);x.fillStyle='#ef476f';x.fillRect(70,14,220*Math.min(1,dist/GOAL),12);
+  text('🏁',308,20,20);text('🪶'.repeat(lives),180,45,22);
+  text('Level '+level+'/5',48,45,18);text('🌽 '+score,315,45,18);
+  text(cool>0?'📣 '+Math.ceil(cool)+'s':'📣 Ready',48,580,18);
+  if(state==='win'||state==='lose'){
+    x.fillStyle='#0008';x.fillRect(0,0,360,600);
+    if(state==='win')for(let i=0;i<60;i++){x.fillStyle=['#ffd23f','#ef476f','#7ee081','#8ee3ff'][i%4];x.fillRect((i*67)%360,(i*131+t*(60+i%5*25))%600,7,11)}
+    text(state==='win'?(level<5?'Level '+level+' passed!':'🎓 Licensed!'):'Lesson over!',180,220,42,'#fff');
+    text('Score '+score+', best '+best,180,275,22,'#fff');
+    text(state==='win'&&level<5?'Tap for the next level':'Tap here to drive again',180,340,26,'#fff');
+  }
+}
+let last=0;
+function loop(now){update(Math.min(.05,(now-last)/1000));last=now;draw();requestAnimationFrame(loop)}
+renderLv();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
